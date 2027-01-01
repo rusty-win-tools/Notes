@@ -67,6 +67,13 @@ If saving fails or the live file changes externally, Notes keeps the edits in me
 
 Limits: 2,000 notes including Trash, 64 notebooks including Inbox, 12 MiB of combined titles, tags and bodies, 256 KiB per note body or imported file. Titles allow 160 characters, notebook names 48 and tags 256 per note. Library JSON is limited to 32 MiB. Binary files, symbolic links, attachments and rich-text formatting are not supported.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
