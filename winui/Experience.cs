@@ -16,7 +16,7 @@ public sealed partial class MainWindow
         public override string ToString() => Name;
     }
 
-    private readonly TextBox search = new() { PlaceholderText = "Search all words" };
+    private readonly TextBox search = new() { PlaceholderText = "Search all words  (Ctrl+F)" };
     private readonly ComboBox scope = Choice("Show notes", "All notes", "Pinned", "Trash");
     private readonly ComboBox sort = Choice("Sort", "Edited", "Title", "Created");
     private readonly Button byBook = new() { Content = "All books", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -27,11 +27,12 @@ public sealed partial class MainWindow
     private readonly TextBox notebookName = new() { Header = "Notebook name", MaxLength = 48, PlaceholderText = "New notebook" };
     private readonly TextBlock count = Caption("Opening library…");
     private readonly TextBlock summary = Caption("");
-    private readonly TextBlock empty = Heading("Opening library…");
+    private readonly ProgressBar capacity = new() { Maximum = 12 * 1024 * 1024 };
+    private readonly Border empty = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock saveStatus = Caption("");
     private readonly TextBlock noteInfo = Caption("");
     private readonly Button outsideFilters = new() { Content = "Outside filters · Show all", Visibility = Visibility.Collapsed };
-    private readonly TextBox subject = new() { PlaceholderText = "Untitled note", FontSize = 22, MaxLength = 160 };
+    private readonly TextBox subject = new() { PlaceholderText = "Untitled note", FontSize = 18, MaxLength = 160 };
     private readonly TextBox tags = new() { PlaceholderText = "Tags, separated by commas", MaxLength = 256 };
     private readonly ComboBox destination = Choice("Move to notebook");
     private readonly CheckBox pin = new() { Content = "Pinned" };
@@ -43,9 +44,9 @@ public sealed partial class MainWindow
     };
     private readonly DispatcherTimer autosave = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer lookup = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    private readonly Grid editor = new() { RowSpacing = 10, Visibility = Visibility.Collapsed };
-    private readonly StackPanel editCommands = ToolRow();
-    private readonly StackPanel trashCommands = ToolRow();
+    private readonly Grid editor = new() { RowSpacing = 10 };
+    private readonly Border editorCard = new() { Style = StyleFor("Card"), Visibility = Visibility.Collapsed };
+    private Button[] editCommands = [], trashCommands = [];
     private readonly SemaphoreSlim writes = new(1, 1);
     private TextBox? lastEditor;
     private ulong? current;
@@ -61,25 +62,26 @@ public sealed partial class MainWindow
 
     private static ComboBox Choice(string name, params string[] options)
     {
-        var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0 };
         AutomationProperties.SetName(combo, name);
         foreach (string option in options) combo.Items.Add(option);
         if (options.Length != 0) combo.SelectedIndex = 0;
         return combo;
     }
 
-    private static StackPanel ToolRow(params UIElement[] controls)
+    private static TextBlock Hint(string text)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var control in controls) row.Children.Add(control);
-        return row;
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
     }
 
-    private static Grid Pair(FrameworkElement first, FrameworkElement last, bool equal = false)
+    private static Grid WithAction(FrameworkElement first, FrameworkElement last)
     {
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = equal ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(first);
         Grid.SetColumn(last, 1);
         grid.Children.Add(last);
@@ -105,16 +107,26 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(subject, "Note title");
         AutomationProperties.SetName(tags, "Tags");
         AutomationProperties.SetName(body, "Note text");
+        ToolTipService.SetToolTip(pin, "Pin or unpin (Ctrl+P)");
+        ToolTipService.SetToolTip(destination, "Move to notebook");
+        ToolTipService.SetToolTip(sort, "Sort notes by");
+        ToolTipService.SetToolTip(tags, "Separate tags with commas");
+        notes.ItemContainerStyle = books.ItemContainerStyle = StyleFor("ResultItem");
         ScrollViewer.SetVerticalScrollBarVisibility(body, ScrollBarVisibility.Auto);
+        var reset = ActionButton("Reset", () => SwitchAsync(async () => { Reset(); await RefreshAsync(); }));
+        reset.Style = StyleFor("SubtleButtonStyle");
+        ToolTipService.SetToolTip(reset, "Reset search, filters and sort");
+        count.VerticalAlignment = VerticalAlignment.Center;
         var sidebar = new Grid { RowSpacing = 8 };
-        StackRows(sidebar, 4, search, Pair(scope, sort, true), Pair(byBook, byTag, true),
-            Pair(count, ActionButton("Reset", () => SwitchAsync(async () => { Reset(); await RefreshAsync(); }))), notes);
+        StackRows(sidebar, 4, search, RustyUi.Cells((scope, 1), (sort, 1)), RustyUi.Cells((byBook, 1), (byTag, 1)),
+            WithAction(count, reset), notes);
 
-        editCommands.Children.Add(ActionButton("Save", SaveNoteAsync, true));
-        editCommands.Children.Add(ActionButton("Trash", () => ChangeStateAsync("trash")));
-        trashCommands.Children.Add(ActionButton("Restore", () => ChangeStateAsync("restore"), true));
-        trashCommands.Children.Add(ActionButton("Delete forever", () => ChangeStateAsync("purge")));
+        editCommands = [ActionButton("Save", SaveNoteAsync), ActionButton("Trash", () => ChangeStateAsync("trash"))];
+        trashCommands = [ActionButton("Restore", () => ChangeStateAsync("restore"), true),
+            ActionButton("Delete forever", () => ChangeStateAsync("purge"))];
+        ToolTipService.SetToolTip(editCommands[0], "Save now or retry (Ctrl+S)");
         var more = new Button { Content = "More" };
+        AutomationProperties.SetName(more, "More note actions");
         var menu = new MenuFlyout();
         void Menu(string label, Func<Task> action)
         {
@@ -124,8 +136,10 @@ public sealed partial class MainWindow
         }
         Menu("Undo typing", () => UndoAsync(false));
         Menu("Redo typing", () => UndoAsync(true));
+        menu.Items.Add(new MenuFlyoutSeparator());
         Menu("Export note…", ExportAsync);
         Menu("Save separate library copy…", BackupAsync);
+        menu.Items.Add(new MenuFlyoutSeparator());
         Menu("Discard unsaved edits", async () =>
         {
             if (current is not ulong id || !Dirty) return;
@@ -142,22 +156,24 @@ public sealed partial class MainWindow
             Reset();
             await RefreshAsync(current);
         }));
-        StackRows(editor, 3, subject, Pair(destination, pin), tags, body,
-            Pair(noteInfo, outsideFilters),
-            Pair(saveStatus, ToolRow(editCommands, trashCommands, more)));
-        empty.HorizontalAlignment = HorizontalAlignment.Center;
-        empty.TextWrapping = TextWrapping.Wrap;
-        var detail = new Grid();
-        detail.Children.Add(empty);
-        detail.Children.Add(editor);
-        var pane = Pair(Card(sidebar), Card(detail), true);
-        pane.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-        pane.ColumnDefinitions[0].MinWidth = 272;
-        pane.ColumnDefinitions[0].MaxWidth = 356;
-        pane.ColumnDefinitions[1].Width = new GridLength(2, GridUnitType.Star);
-        pane.ColumnSpacing = 14;
-        AddPage("Notes", "\uE70B", pane, () => SwitchAsync(() => RefreshAsync(current)),
-            ToolRow(ActionButton("Details", StorageAsync), ActionButton("Import", () => ImportAsync()), ActionButton("New note", NewAsync, true)));
+        saveStatus.Margin = new Thickness(0, 8, 0, 0);
+        StackRows(editor, 2, WithAction(subject, pin), RustyUi.Pair(destination, tags, 400, .8), body,
+            RustyUi.Toolbar(noteInfo, outsideFilters), RustyUi.Toolbar([.. editCommands, .. trashCommands, more, saveStatus]));
+        empty.Child = RustyUi.Empty("\uE8F1", "Opening library…", "Loading your local notes.");
+        var library = Card(sidebar);
+        editorCard.Child = editor;
+        var sheet = new Grid { Children = { empty, editorCard } };
+        library.Padding = new Thickness(12);
+        const double split = 680;
+        var page = new ScrollViewer { Content = RustyUi.Pair(library, sheet, split, .56) };
+        page.SizeChanged += (_, e) =>
+        {
+            // Constrain the list and text box independently so each keeps its own scroll position.
+            sheet.Height = Math.Max(392, e.NewSize.Height);
+            library.Height = e.NewSize.Width < split ? 310 : sheet.Height;
+        };
+        AddPage("Notes", "\uE70B", page, () => SwitchAsync(() => RefreshAsync(current)),
+            RustyUi.Toolbar(ActionButton("Details", StorageAsync), ActionButton("Import", () => ImportAsync()), ActionButton("New note", NewAsync, true)));
         AddPage("Notebooks", "\uE8F1", NotebookPage(), () => SwitchAsync(() => RefreshAsync(current)),
             commands: ActionButton("Details", StorageAsync));
         ReceivePathsAsync = paths => switching
@@ -186,7 +202,10 @@ public sealed partial class MainWindow
         notes.ItemClick += async (_, e) =>
         {
             if (e.ClickedItem is ListViewItem { Tag: ulong id })
+            {
                 await GuardAsync(() => SwitchAsync(() => SelectAsync(id)));
+                if (current == id && page.ActualWidth < split) sheet.StartBringIntoView();
+            }
         };
         subject.TextChanging += (_, _) => Changed();
         tags.TextChanging += (_, _) => Changed();
@@ -271,47 +290,61 @@ public sealed partial class MainWindow
 
     private FrameworkElement NotebookPage()
     {
-        books.MaxHeight = 320;
-        books.SelectionChanged += (_, _) => notebookName.Text = (books.SelectedItem as Book)?.Name ?? "";
+        books.MaxHeight = 360;
         Task NameAsync(bool rename) => SwitchAsync(async () =>
         {
             ulong? id = rename ? (books.SelectedItem as Book)?.Id ?? throw new InvalidOperationException("Select a notebook to rename.") : null;
             var result = await CallAsync(new { op = "notebook", id, name = notebookName.Text });
             await RefreshAsync(current);
             books.SelectedItem = books.Items.OfType<Book>().FirstOrDefault(b => b.Id == result.GetProperty("id").GetUInt64());
+            books.ScrollIntoView(books.SelectedItem);
         });
-        var actions = ToolRow(ActionButton("Create", () => NameAsync(false), true), ActionButton("Rename", () => NameAsync(true)),
-            ActionButton("Open", () => SwitchAsync(async () =>
-            {
-                if (books.SelectedItem is not Book book) throw new InvalidOperationException("Select a notebook to open.");
-                Reset();
-                bookFilter.Add(book.Id);
-                GoTo(0);
-                await RefreshAsync();
-            })),
-            ActionButton("Remove empty", () => SwitchAsync(async () =>
-            {
-                if (books.SelectedItem is not Book book) throw new InvalidOperationException("Select a notebook to remove.");
-                if (!await ConfirmAsync("Remove notebook?", $"Remove “{book.Name}”? Only empty notebooks can be removed.", "Remove")) return;
-                await CallAsync(new { op = "removeNotebook", id = book.Id, confirmed = true });
-                Reset();
-                await RefreshAsync(current);
-            })));
-        var manage = new StackPanel { Spacing = 12 };
-        manage.Children.Add(Heading("Organize your library"));
-        manage.Children.Add(Caption("Move notes using the notebook picker below each title. Inbox is permanent."));
-        manage.Children.Add(books);
-        manage.Children.Add(notebookName);
-        manage.Children.Add(actions);
-        var copy = new StackPanel { Spacing = 10 };
-        copy.Children.Add(Heading("Back up all notebooks"));
-        copy.Children.Add(summary);
-        copy.Children.Add(Caption("Includes tags, pins and Trash. Copies are unencrypted and never replace an existing file."));
-        copy.Children.Add(ActionButton("Save separate copy", BackupAsync));
-        var page = new StackPanel { Spacing = 14 };
-        page.Children.Add(Card(manage));
-        page.Children.Add(Card(copy));
-        return new ScrollViewer { Content = page };
+        var rename = new Button { Content = "Rename", IsEnabled = false };
+        var open = new Button { Content = "Open notes", IsEnabled = false };
+        var remove = new Button { Content = "Remove empty", IsEnabled = false };
+        books.SelectionChanged += (_, _) =>
+        {
+            var selected = books.SelectedItem as Book;
+            notebookName.Text = selected?.Name ?? "";
+            open.IsEnabled = selected != null;
+            rename.IsEnabled = remove.IsEnabled = selected is { Id: not 1 };
+        };
+        rename.Click += async (_, _) => await GuardAsync(() => NameAsync(true));
+        open.Click += async (_, _) => await GuardAsync(() => SwitchAsync(async () =>
+        {
+            if (books.SelectedItem is not Book book) return;
+            Reset();
+            bookFilter.Add(book.Id);
+            GoTo(0);
+            await RefreshAsync();
+        }));
+        remove.Click += async (_, _) => await GuardAsync(() => SwitchAsync(async () =>
+        {
+            if (books.SelectedItem is not Book book) return;
+            if (!await ConfirmAsync("Remove notebook?", $"Remove “{book.Name}”? Only empty notebooks can be removed.", "Remove")) return;
+            await CallAsync(new { op = "removeNotebook", id = book.Id, confirmed = true });
+            Reset();
+            await RefreshAsync(current);
+        }));
+        var manage = Card(new StackPanel { Spacing = 10, Children =
+        {
+            Heading("Your library"), books, RustyUi.Toolbar(open, remove),
+            Hint("Inbox is permanent. To remove another notebook, move its notes first, including any in Trash.")
+        } });
+        var name = Card(new StackPanel { Spacing = 10, Children =
+        {
+            notebookName, RustyUi.Toolbar(ActionButton("Create", () => NameAsync(false), true), rename),
+            Hint("Select a notebook to rename it. Move notes with the picker below each note title.")
+        } });
+        summary.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetName(capacity, "Note storage used");
+        var copy = Card(new StackPanel { Spacing = 10, Children =
+        {
+            Heading("Back up all notebooks"), summary, capacity,
+            Hint("Includes tags, pins and Trash. Copies are unencrypted and never replace an existing file."),
+            ActionButton("Save separate copy", BackupAsync)
+        } });
+        return new ScrollViewer { Content = RustyUi.Pair(manage, new StackPanel { Spacing = 12, Children = { name, copy } }, 630) };
     }
 
     private Task BackupAsync() => SwitchAsync(SaveCopyAsync, save: false);
@@ -336,7 +369,11 @@ public sealed partial class MainWindow
             if (Dirty) Explain("Keep Notes open to retry. After saving a separate copy, use More → Discard unsaved edits to return to the last saved note.");
         }
         else if (ready) Explain(Dirty ? "This note has pending edits." : "No pending edits.");
-        Explain($"Live library:\n{profile.GetProperty("file")}\n\nPrevious verified copy:\n{profile.GetProperty("previous")}");
+        foreach (var (label, key) in new[] { ("Live library", "file"), ("Previous verified copy", "previous") })
+        {
+            var path = new TextBlock { Text = profile.GetProperty(key).ToString(), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            content.Children.Add(RustyUi.Inset(new StackPanel { Spacing = 4, Children = { Caption(label), path } }));
+        }
         Explain("These files are not encrypted. A separate copy includes pending edits, all notebooks and Trash. Keep it outside the live folder.");
         var result = await PromptAsync(new ContentDialog
         {
@@ -430,8 +467,8 @@ public sealed partial class MainWindow
         book = (destination.SelectedItem as Book)?.Id, pinned = pin.IsChecked == true
     };
 
-    private static string Date(long milliseconds) => milliseconds is >= -62135596800000 and <= 253402300799999
-        ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("g") : "unknown";
+    private static string Date(long milliseconds, string format = "g") => milliseconds is >= -62135596800000 and <= 253402300799999
+        ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString(format) : "unknown";
 
     private void DescribeNote(long time)
     {
@@ -443,7 +480,7 @@ public sealed partial class MainWindow
             inWord = !char.IsWhiteSpace(letter);
             if (inWord && !previous) words++;
         }
-        noteInfo.Text = $"{words:N0} words  ·  {(trashed ? "Trashed" : "Edited")} {Date(time)}";
+        noteInfo.Text = $"{words:N0} {(words == 1 ? "word" : "words")}  ·  {(trashed ? "Trashed" : "Edited")} {Date(time)}";
     }
 
     private void ShowTags(JsonElement choices, string? tag)
@@ -464,7 +501,8 @@ public sealed partial class MainWindow
         try
         {
             ShowTags(result.GetProperty("tags"), SelectedTag);
-            DescribeNote(result.GetProperty("time").GetInt64());
+            long time = result.GetProperty("time").GetInt64();
+            DescribeNote(time);
             var position = result.GetProperty("position");
             bool shown = position.ValueKind == JsonValueKind.Number;
             var row = notes.Items.OfType<ListViewItem>().FirstOrDefault(item => Equals(item.Tag, current));
@@ -472,7 +510,7 @@ public sealed partial class MainWindow
             if (shown)
             {
                 row ??= new ListViewItem { Tag = current, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-                row.Content = NoteLabel(subject.Text, body.Text, (destination.SelectedItem as Book)?.Name ?? "", pin.IsChecked == true);
+                row.Content = NoteLabel(subject.Text, body.Text, (destination.SelectedItem as Book)?.Name ?? "", pin.IsChecked == true, time);
                 if (!notes.Items.Contains(row)) notes.Items.Insert(Math.Min(notes.Items.Count, position.GetInt32()), row);
                 notes.SelectedItem = row;
             }
@@ -538,15 +576,19 @@ public sealed partial class MainWindow
         pin.IsEnabled = destination.IsEnabled = !value;
     }
 
-    private static StackPanel NoteLabel(string title, string text, string book, bool pinned)
+    private static StackPanel NoteLabel(string title, string text, string book, bool pinned, long time)
     {
-        var label = new StackPanel { Spacing = 3, Padding = new Thickness(0, 6, 0, 6) };
+        var label = new StackPanel { Spacing = 3 };
         var heading = string.IsNullOrWhiteSpace(title) ? "Untitled note" : title.Trim();
-        label.Children.Add(new TextBlock { Text = heading, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        var name = RustyUi.Cell(heading);
+        name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        label.Children.Add(pinned ? WithAction(name, RustyUi.Badge("Pinned")) : name);
         int end = Math.Min(96, text.Length);
         if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
         string line = text[..end].ReplaceLineEndings(" ").Trim();
-        label.Children.Add(Caption((pinned ? "Pinned • " : "") + book + (line.Length > 0 ? "  ·  " + line : "")));
+        if (line.Length > 0) label.Children.Add(Caption(line));
+        label.Children.Add(WithAction(Caption(book), RustyUi.Cell(Date(time, "d"), numeric: true, muted: true)));
+        ToolTipService.SetToolTip(label, $"{heading}\n{book}  ·  {Date(time)}");
         return label;
     }
 
@@ -566,7 +608,7 @@ public sealed partial class MainWindow
             if (current == null)
             {
                 count.Text = "Library unavailable";
-                empty.Text = "Could not open the library. Choose Details to check the files and try again.";
+                empty.Child = RustyUi.Empty("\uE7BA", "Could not open the library", "Choose Details to check the files and try again.");
             }
             throw;
         }
@@ -576,7 +618,7 @@ public sealed partial class MainWindow
             notes.Items.Clear();
             books.Items.Clear();
             lastError = reason.GetString();
-            empty.Text = "Restore a previous copy to use this library.";
+            empty.Child = RustyUi.Empty("\uE7BA", "Recovery required", "Restore a previous copy in Details to use this library.");
             count.Text = "Recovery required";
             if (await ConfirmAsync("Restore previous copy?", $"{reason.GetString()}\nRestore {result.GetProperty("count")} notes? A damaged original will be archived first.", "Restore"))
             {
@@ -589,7 +631,9 @@ public sealed partial class MainWindow
         binding = true;
         try
         {
-            summary.Text = $"{result.GetProperty("total")} notes including Trash  ·  {result.GetProperty("bytes").GetInt32() / 1024.0:N1} KiB of 12 MiB";
+            capacity.Value = result.GetProperty("bytes").GetInt32();
+            summary.Text = $"{result.GetProperty("total")} notes including Trash  ·  {capacity.Value / 1024.0:N1} KiB of 12 MiB";
+            AutomationProperties.SetName(capacity, summary.Text);
             notes.Items.Clear();
             foreach (var n in result.GetProperty("notes").EnumerateArray())
             {
@@ -599,7 +643,7 @@ public sealed partial class MainWindow
                 {
                     Tag = id, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Content = NoteLabel(n.GetProperty("title").ToString(), n.GetProperty("snippet").ToString(),
-                        n.GetProperty("book").ToString(), n.GetProperty("pinned").GetBoolean())
+                        n.GetProperty("book").ToString(), n.GetProperty("pinned").GetBoolean(), n.GetProperty("time").GetInt64())
                 });
             }
             count.Text = $"{notes.Items.Count} matching";
@@ -613,12 +657,15 @@ public sealed partial class MainWindow
                 destination.Items.Add(b);
                 if (b.Id == previousBook) destination.SelectedItem = b;
             }
-            byBook.Content = bookFilter.Count switch
+            var bookLabel = bookFilter.Count switch
             {
                 0 => "All books",
                 1 => books.Items.OfType<Book>().FirstOrDefault(b => b.Id == SelectedBook)?.Name ?? "Choose books",
                 _ => $"{bookFilter.Count} books"
             };
+            byBook.Content = RustyUi.Cell(bookLabel);
+            ToolTipService.SetToolTip(byBook, bookLabel);
+            AutomationProperties.SetName(byBook, $"Filter by notebook: {bookLabel}");
             ShowTags(result.GetProperty("tags"), tag);
         }
         finally { binding = false; }
@@ -634,11 +681,18 @@ public sealed partial class MainWindow
             current = id;
             saved = revision;
             Title = "Rusty Notes";
-            editor.Visibility = id == null ? Visibility.Collapsed : Visibility.Visible;
+            editorCard.Visibility = ShowIf(id != null);
             empty.Visibility = id == null ? Visibility.Visible : Visibility.Collapsed;
             if (id == null)
             {
-                empty.Text = Scope == "trash" ? "No notes in this view of Trash." : "Create a note or reset your filters.";
+                empty.Child = !string.IsNullOrWhiteSpace(search.Text) || bookFilter.Count > 0 || SelectedTag != null
+                    ? RustyUi.Empty("\uE721", "No matching notes", "Try another search or select Reset to clear the filters.")
+                    : Scope switch
+                    {
+                        "trash" => RustyUi.Empty("\uE74D", "Trash is empty", "Notes moved to Trash stay here until you restore or permanently delete them."),
+                        "pinned" => RustyUi.Empty("\uE718", "No pinned notes", "Choose All notes and pin a note with Ctrl+P, or create one here."),
+                        _ => RustyUi.Empty("\uE70B", "Start your first note", "Choose New note (Ctrl+N) or drop text or Markdown files here to import them.")
+                    };
                 return;
             }
             subject.Text = n.GetProperty("title").ToString();
@@ -651,8 +705,8 @@ public sealed partial class MainWindow
             DescribeNote(n.GetProperty(trashed ? "trashed" : "updated").GetInt64());
             ToolTipService.SetToolTip(noteInfo, $"Created {Date(n.GetProperty("created").GetInt64())}");
             saveStatus.Text = trashed ? "Read-only" : "Saved locally";
-            editCommands.Visibility = trashed ? Visibility.Collapsed : Visibility.Visible;
-            trashCommands.Visibility = trashed ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var button in editCommands) button.Visibility = ShowIf(!trashed);
+            foreach (var button in trashCommands) button.Visibility = ShowIf(trashed);
         }
         finally { binding = false; }
     }
@@ -695,7 +749,8 @@ public sealed partial class MainWindow
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Content = new StackPanel { Children =
                 {
-                    Label($"{row.GetProperty("title")}  ·  {row.GetProperty("bytes").GetInt32() / 1024.0:N1} KiB"),
+                    RustyUi.Cells((RustyUi.Cell(row.GetProperty("title").ToString()), 2.4),
+                        (RustyUi.Cell($"{row.GetProperty("bytes").GetInt32() / 1024.0:N1} KiB", numeric: true, muted: true), 1)),
                     Caption(row.GetProperty("sample").ToString())
                 } }
             };
@@ -711,14 +766,14 @@ public sealed partial class MainWindow
             if (option.Id == (SelectedBook ?? 1)) target.SelectedItem = option;
         }
         var form = new StackPanel { Spacing = 8 };
-        form.Children.Add(Caption("Create separate notes from these files. Originals are never changed."));
+        form.Children.Add(Hint("Create separate notes from these files. Originals are never changed."));
         form.Children.Add(new ScrollViewer { MaxHeight = 190, Content = options });
-        form.Children.Add(target);
         var labels = new TextBox { Header = "Tags", Text = Scope == "trash" ? "" : SelectedTag ?? "", MaxLength = 256 };
         var pinned = new CheckBox { Content = "Pin imported notes", IsChecked = Scope == "pinned" };
-        form.Children.Add(labels);
+        form.Children.Add(RustyUi.Pair(target, labels, 360));
         form.Children.Add(pinned);
-        var prompt = new ContentDialog { Title = "Review import", PrimaryButtonText = "Import selected", CloseButtonText = "Cancel", Content = form };
+        var prompt = new ContentDialog { Title = "Review import", PrimaryButtonText = "Import selected", CloseButtonText = "Cancel",
+            Content = new ScrollViewer { Content = form, MaxHeight = 410 } };
         foreach (var option in options.Children.Cast<CheckBox>())
             option.Click += (_, _) => prompt.IsPrimaryButtonEnabled = options.Children.Cast<CheckBox>().Any(o => o.IsChecked == true);
         if (await PromptAsync(prompt) != ContentDialogResult.Primary)
@@ -763,7 +818,7 @@ public sealed partial class MainWindow
         var type = Choice("File type", "Plain text (.txt)", "Markdown (.md)");
         var title = new CheckBox { Content = "Include the title above the body",
             IsChecked = body.Text.Length == 0 && !string.IsNullOrWhiteSpace(subject.Text) };
-        var panel = new StackPanel { Spacing = 10, Children = { type, title, Caption("Exports do not include tags, pins or notebook metadata.") } };
+        var panel = new StackPanel { Spacing = 10, Children = { type, title, Hint("Exports do not include tags, pins or notebook metadata.") } };
         var prompt = new ContentDialog { Title = "Export note", Content = panel, PrimaryButtonText = "Choose file", CloseButtonText = "Cancel" };
         if (await PromptAsync(prompt) != ContentDialogResult.Primary) return;
         bool markdown = type.SelectedIndex == 1;
